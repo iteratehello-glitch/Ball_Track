@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#070b12" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="HawkTrack DRS" />
+    <meta
+      name="description"
+      content="Client-side mobile-first Cricket Ball Tracking, Pitch Mapping, and LBW DRS Prediction web application."
+    />
+    <link rel="manifest" href="./manifest.json" />
+    <title>HawkTrack DRS — Cricket Ball Tracking &amp; LBW</title>
+  </head>
+  <body style="background:#070b12;color:#f1f5f9;margin:0" class="bg-[#070b12] text-slate-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+    <div id="root"></div>
+    <script>
+      setTimeout(function () {
+        var r = document.getElementById('root');
+        if (r && r.children.length === 0) {
+          r.innerHTML =
+            '<div style="max-width:520px;margin:60px auto;padding:20px;border:1px solid #334155;border-radius:14px;background:#0f172a;font-family:sans-serif;line-height:1.5">' +
+            '<h2 style="margin:0 0 8px;color:#34d399;font-size:18px">HawkTrack DRS — Build Setup Needed</h2>' +
+            '<p style="margin:0 0 10px;font-size:13px;color:#cbd5e1">The React bundle did not mount. On GitHub Pages, make sure <b>Settings → Pages → Source</b> is set to <b>GitHub Actions</b> (or upload the contents inside <code>dist/</code> directly to the repo root).</p>' +
+            '<p style="margin:0;font-size:12px;color:#94a3b8">Open Browser DevTools (F12 → Console / Network) to inspect any 404 or module error.</p>' +
+            '</div>';
+        }
+      }, 3000);
+    </script>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
