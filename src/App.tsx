@@ -23,6 +23,7 @@ import { detectBatsmanPads } from './core/poseDetector';
 import { generateDemoDeliverySource } from './core/demoGenerator';
 import { stabilizeFrames } from './core/stabilizer';
 import { runNeuralDetectionOverFrames, type FrameNeuralResult } from './core/neuralDetector';
+import { extractContinuousVideoFrames } from './core/videoExtractor';
 import {
   clearSessionDeliveries,
   deleteCalibrationProfile,
@@ -53,6 +54,7 @@ export function App() {
   // Video & Frames state
   const [source, setSource] = useState<VideoFrameSource | null>(null);
   const [frames, setFrames] = useState<HTMLCanvasElement[]>([]);
+  const [frameTimestamps, setFrameTimestamps] = useState<number[]>([]);
   const [previewCanvas, setPreviewCanvas] = useState<HTMLCanvasElement | null>(null);
   const [trimRange, setTrimRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
 
@@ -191,71 +193,6 @@ export function App() {
   }, [pitchConfig.lengthMeters, pitchConfig.stumpHeightMeters, pitchConfig.stumpWidthMeters, pitchConfig.viewMode, pitchConfig.visibleFraction, mode, shotOffered, batInvolved, explicitImpactFrame]);
 
   /**
-   * Extract downscaled frames from an uploaded HTMLVideoElement URL
-   * while keeping memory footprint strictly bounded for mobile Safari/Chrome.
-   */
-  const extractFramesFromVideoUrl = async (
-    url: string,
-    startSec: number,
-    endSec: number,
-    fps: number,
-    onProgress: (frac: number) => void
-  ): Promise<HTMLCanvasElement[]> => {
-    const video = document.createElement('video');
-    video.src = url;
-    video.muted = true;
-    video.playsInline = true;
-    video.crossOrigin = 'anonymous';
-
-    await new Promise<void>((resolve, reject) => {
-      video.onloadedmetadata = () => resolve();
-      video.onerror = () => reject(new Error('Failed to decode video file.'));
-    });
-
-    const maxW = 640;
-    const scale = video.videoWidth > maxW ? maxW / video.videoWidth : 1;
-    const w = Math.max(320, Math.round((video.videoWidth || 640) * scale));
-    const h = Math.max(180, Math.round((video.videoHeight || 360) * scale));
-
-    const clipDur = Math.max(0.2, endSec - startSec);
-    const targetFps = Math.min(60, Math.max(15, fps));
-    const total = Math.max(8, Math.min(120, Math.round(clipDur * targetFps)));
-    const extracted: HTMLCanvasElement[] = [];
-
-    for (let i = 0; i < total; i++) {
-      const t = startSec + (i / Math.max(1, total - 1)) * clipDur;
-      const targetTime = Math.min(Math.max(0, (video.duration || t) - 0.01), t);
-      if (Math.abs(video.currentTime - targetTime) > 0.004) {
-        video.currentTime = targetTime;
-        await new Promise<void>((resolve) => {
-          let settled = false;
-          const finish = () => {
-            if (settled) return;
-            settled = true;
-            video.removeEventListener('seeked', finish);
-            resolve();
-          };
-          video.addEventListener('seeked', finish);
-          window.setTimeout(finish, 600);
-        });
-      }
-
-      const c = document.createElement('canvas');
-      c.width = w;
-      c.height = h;
-      const ctx = c.getContext('2d');
-      if (ctx) ctx.drawImage(video, 0, 0, w, h);
-      extracted.push(c);
-      onProgress((i + 1) / total);
-    }
-
-    // Release temporary video element memory immediately
-    video.src = '';
-    video.load();
-    return extracted;
-  };
-
-  /**
    * Run actual Web Worker CV pipeline over a sequence of frames.
    */
   const runWorkerTracking = useCallback(
@@ -269,7 +206,8 @@ export function App() {
       seedPoint: { frameIndex: number; x2d: number; y2d: number } | null = null,
       overrideColorLock?: ColorLockProfile | null,
       extraAnchors?: Array<{ frameIndex: number; x2d: number; y2d: number }>,
-      explicitBounceFrameIndex?: number | null
+      explicitBounceFrameIndex?: number | null,
+      explicitTimestamps?: number[]
     ) => {
       const worker = workerRef.current;
       if (!worker || activeFrames.length === 0) return;
@@ -402,16 +340,23 @@ export function App() {
             return;
           }
 
+          const tsList = explicitTimestamps && explicitTimestamps.length === activeFrames.length
+            ? explicitTimestamps
+            : frameTimestamps.length === activeFrames.length
+            ? frameTimestamps
+            : null;
+
           for (let i = 0; i < activeFrames.length; i++) {
             sCtx.clearRect(0, 0, w, h);
             sCtx.drawImage(activeFrames[i], 0, 0, w, h);
             const imgData = sCtx.getImageData(0, 0, w, h);
             const buf = imgData.data.buffer;
+            const timestampSec = tsList ? tsList[i] : i / Math.max(15, activeSource.fps);
             worker.postMessage(
               {
                 type: 'PROCESS_FRAME',
                 frameIndex: i,
-                timestampSec: i / Math.max(15, activeSource.fps),
+                timestampSec,
                 width: w,
                 height: h,
                 buffer: buf,
@@ -432,7 +377,7 @@ export function App() {
 
       setIsTracking(false);
     },
-    [colorLock, shotOffered, batInvolved, bounceAnchor, neuralEnabled]
+    [colorLock, shotOffered, batInvolved, bounceAnchor, neuralEnabled, frameTimestamps]
   );
 
   const handleSourceReady = (
@@ -446,6 +391,7 @@ export function App() {
     setTrimRange({ start: trimStartSec, end: trimEndSec });
     setPreviewCanvas(preview);
     setFrames(newSource.frames ?? []);
+    setFrameTimestamps([]);
     setStabilizationSummary(null);
     setNeuralSummary(null);
     cachedNeuralRef.current = null;
@@ -479,6 +425,7 @@ export function App() {
 
       setSource(demo.source);
       setFrames(demo.source.frames ?? []);
+      setFrameTimestamps([]);
       setStabilizationSummary(null);
       setPreviewCanvas(demo.source.frames?.[Math.floor((demo.source.frames?.length ?? 1) * 0.45)] ?? null);
       setTrimRange({ start: 0, end: demo.source.durationSec });
@@ -504,17 +451,24 @@ export function App() {
     if (!source) return;
     setTrackingError(null);
     let activeFrames = frames;
+    let activeTimestamps = frameTimestamps;
+    let activeSource = source;
+
     if (activeFrames.length === 0 && source.objectUrl) {
       setIsTracking(true);
       setTrackingProgress(0.02);
       try {
-        activeFrames = await extractFramesFromVideoUrl(
+        const clip = await extractContinuousVideoFrames(
           source.objectUrl,
           trimRange.start,
           trimRange.end,
           source.fps,
           (f) => setTrackingProgress(f * 0.25)
         );
+        activeFrames = clip.frames;
+        // Scale timestamps cleanly if user entered slow-mo FPS override (e.g. 120/240fps)
+        const slowMoFactor = source.fps > 60 ? source.fps / Math.max(15, clip.effectiveFps) : 1;
+        activeTimestamps = clip.timestampsSec.map((t) => t / slowMoFactor);
 
         // Apply real frame stabilization for handheld human-shot videos
         if (stabilizationEnabled && activeFrames.length >= 3) {
@@ -528,20 +482,39 @@ export function App() {
           setStabilizationSummary(null);
         }
 
+        activeSource = {
+          ...source,
+          frameCount: activeFrames.length,
+          fps: clip.effectiveFps,
+        };
+        setSource(activeSource);
         setFrames(activeFrames);
+        setFrameTimestamps(activeTimestamps);
       } catch (err) {
         setTrackingError(err instanceof Error ? err.message : 'Could not extract frames');
         setIsTracking(false);
         return;
       }
     }
-    await runWorkerTracking(activeFrames, source, mode, pitchConfig, corners, null);
+    await runWorkerTracking(
+      activeFrames,
+      activeSource,
+      mode,
+      pitchConfig,
+      corners,
+      null,
+      null,
+      undefined,
+      undefined,
+      null,
+      activeTimestamps
+    );
     setStep(3);
   };
 
   const handlePinManualPoint = (frameIndex: number, x2d: number, y2d: number) => {
     const fps = source?.fps || 60;
-    const timestampSec = frameIndex / Math.max(15, fps);
+    const timestampSec = frameTimestamps[frameIndex] ?? frameIndex / Math.max(15, fps);
     const existing = trackPoints.filter((p) => p.frameIndex !== frameIndex);
     const updated = [
       ...existing,

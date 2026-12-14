@@ -114,7 +114,10 @@ export function Step3Track({
   const [showCandidates, setShowCandidates] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const overlayRef = useRef<HTMLCanvasElement | null>(null);
+  const staticOverlayRef = useRef<HTMLCanvasElement | null>(null);
   const frameIdxRef = useRef(0);
+  const sliderInputRef = useRef<HTMLInputElement | null>(null);
+  const frameLabelRef = useRef<HTMLSpanElement | null>(null);
 
   const totalFrames = Math.max(1, frames.length);
   const currentPoint = trackPoints.find((p) => p.frameIndex === frameIdx) ?? null;
@@ -130,62 +133,20 @@ export function Step3Track({
     }
   }, [totalFrames, frameIdx]);
 
-  // Silky-smooth requestAnimationFrame playback with fractional accumulator (zero setInterval glitching)
+  // Pre-render the static overlay layer (pitch trapezoid, trajectory ribbon, bounce/impact/release rings)
+  // ONLY when calibration or tracking data changes — NOT on every playback frame!
   useEffect(() => {
-    if (!isPlaying || totalFrames <= 1) return;
-    let rafId = 0;
-    let lastTime = performance.now();
-    let floatFrame = frameIdxRef.current;
-    const baseFps = Math.min(60, Math.max(15, source.fps || 30));
-
-    const tick = (now: number) => {
-      const dtSec = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
-      lastTime = now;
-      floatFrame += dtSec * baseFps * playbackSpeed;
-      if (floatFrame >= totalFrames) {
-        floatFrame = floatFrame % totalFrames;
-      }
-      const nextIdx = Math.floor(floatFrame);
-      if (nextIdx !== frameIdxRef.current) {
-        frameIdxRef.current = nextIdx;
-        setFrameIdx(nextIdx);
-      }
-      rafId = requestAnimationFrame(tick);
-    };
-
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [isPlaying, playbackSpeed, totalFrames, source.fps]);
-
-  // Render video frame + crisp glowing 2D trajectory overlay
-  useEffect(() => {
-    const base = canvasRef.current;
-    const ov = overlayRef.current;
-    if (!base || !ov) return;
-
-    const frame = frames[frameIdx];
-    const w = frame?.width || source.width || 640;
-    const h = frame?.height || source.height || 360;
-
-    if (base.width !== w || base.height !== h) {
-      base.width = w;
-      base.height = h;
-      ov.width = w;
-      ov.height = h;
-    }
-
-    const bCtx = base.getContext('2d');
-    const oCtx = ov.getContext('2d');
-    if (!bCtx || !oCtx) return;
-
-    bCtx.clearRect(0, 0, w, h);
-    if (frame) {
-      bCtx.drawImage(frame, 0, 0, w, h);
-    }
+    const w = frames[0]?.width || source.width || 640;
+    const h = frames[0]?.height || source.height || 360;
+    const sc = staticOverlayRef.current ?? document.createElement('canvas');
+    staticOverlayRef.current = sc;
+    sc.width = w;
+    sc.height = h;
+    const oCtx = sc.getContext('2d');
+    if (!oCtx) return;
 
     oCtx.clearRect(0, 0, w, h);
 
-    // Calibrated Perspective Pitch Surface & Stump Plane Overlay (visible during replay!)
     if (showPitchOverlay) {
       oCtx.save();
       const bl = { x: corners.bowlerLeft.x * w, y: corners.bowlerLeft.y * h };
@@ -205,7 +166,6 @@ export function Step3Track({
       oCtx.fill();
       oCtx.stroke();
 
-      // Stump alignment corridor along middle of pitch
       const sb = { x: corners.stumpBase.x * w, y: corners.stumpBase.y * h };
       const st = { x: corners.stumpTop.x * w, y: corners.stumpTop.y * h };
       oCtx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
@@ -215,7 +175,6 @@ export function Step3Track({
       oCtx.lineTo(st.x, st.y);
       oCtx.stroke();
 
-      // Subtle bowler/striker crease highlights
       oCtx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
       oCtx.lineWidth = 2;
       oCtx.beginPath();
@@ -225,7 +184,6 @@ export function Step3Track({
       oCtx.lineTo(br.x, br.y);
       oCtx.stroke();
 
-      // Label pitch length right inside near crease edge
       oCtx.fillStyle = 'rgba(248, 250, 252, 0.9)';
       oCtx.font = 'bold 10px sans-serif';
       oCtx.textAlign = 'center';
@@ -241,7 +199,6 @@ export function Step3Track({
       oCtx.restore();
     }
 
-    // Optional Batsman leg/pad corridor box
     if (mode === 'batsman' && batsmanCorridor) {
       oCtx.save();
       oCtx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
@@ -261,28 +218,7 @@ export function Step3Track({
       oCtx.restore();
     }
 
-    // Optional Detected Candidate Blobs Debug Overlay
-    if (showCandidates) {
-      const fc = frameCandidates.find((c) => c.frameIndex === frameIdx);
-      if (fc) {
-        oCtx.save();
-        fc.candidates.forEach((cand, idx) => {
-          oCtx.strokeStyle = idx === 0 ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
-          oCtx.lineWidth = idx === 0 ? 2 : 1.2;
-          oCtx.beginPath();
-          oCtx.arc(cand.x * w, cand.y * h, 8, 0, Math.PI * 2);
-          oCtx.stroke();
-          oCtx.fillStyle = '#bae6fd';
-          oCtx.font = 'bold 9px monospace';
-          oCtx.fillText(`${Math.round(cand.score * 100)}`, cand.x * w + 10, cand.y * h + 3);
-        });
-        oCtx.restore();
-      }
-    }
-
-    // Glowing 2D Trajectory Ribbon
     if (trackPoints.length >= 2) {
-      // Soft outer glow
       oCtx.save();
       oCtx.lineCap = 'round';
       oCtx.lineJoin = 'round';
@@ -295,7 +231,6 @@ export function Step3Track({
       });
       oCtx.stroke();
 
-      // Core trajectory line up to current frame bright, future slightly translucent
       oCtx.strokeStyle = '#34d399';
       oCtx.lineWidth = 2.6;
       oCtx.beginPath();
@@ -306,7 +241,6 @@ export function Step3Track({
       oCtx.stroke();
       oCtx.restore();
 
-      // Dashed Projected LBW / Stump Path
       if (telemetry && telemetry.projectedPath2d.length >= 2) {
         oCtx.save();
         oCtx.strokeStyle =
@@ -326,7 +260,6 @@ export function Step3Track({
         oCtx.restore();
       }
 
-      // Highlight Release Marker
       const releasePt = trackPoints.find((p) => p.phase === 'release') ?? trackPoints[0];
       if (releasePt) {
         oCtx.save();
@@ -343,7 +276,6 @@ export function Step3Track({
         oCtx.restore();
       }
 
-      // Highlight Bounce Ring
       const bouncePt = trackPoints.find((p) => p.phase === 'bounce');
       if (bouncePt) {
         oCtx.save();
@@ -358,7 +290,6 @@ export function Step3Track({
         oCtx.restore();
       }
 
-      // Highlight Impact Marker (Batsman Mode)
       const impactPt = trackPoints.find((p) => p.phase === 'impact');
       if (mode === 'batsman' && impactPt) {
         oCtx.save();
@@ -375,7 +306,6 @@ export function Step3Track({
         oCtx.restore();
       }
 
-      // Manual points small ring
       trackPoints.forEach((p) => {
         if (!p.isManual) return;
         oCtx.strokeStyle = '#e879f9';
@@ -384,23 +314,112 @@ export function Step3Track({
         oCtx.arc(p.x2d * w, p.y2d * h, 7, 0, Math.PI * 2);
         oCtx.stroke();
       });
+    }
+  }, [frames, source, trackPoints, telemetry, lbwVerdict, batsmanCorridor, mode, showPitchOverlay, corners, pitchConfig.lengthMeters, pitchConfig.unit, pitchConfig.viewMode, pitchConfig.visibleFraction]);
 
-      // Current frame ball marker
-      if (currentPoint) {
+  // Fast direct canvas painter used both during smooth rAF playback and manual scrubbing
+  const paintFrameToCanvas = (idx: number) => {
+    const base = canvasRef.current;
+    const ov = overlayRef.current;
+    if (!base || !ov) return;
+
+    const frame = frames[idx];
+    const w = frame?.width || source.width || 640;
+    const h = frame?.height || source.height || 360;
+    if (base.width !== w || base.height !== h) {
+      base.width = w;
+      base.height = h;
+      ov.width = w;
+      ov.height = h;
+    }
+
+    const bCtx = base.getContext('2d');
+    const oCtx = ov.getContext('2d');
+    if (!bCtx || !oCtx) return;
+
+    if (frame) {
+      bCtx.drawImage(frame, 0, 0, w, h);
+    }
+
+    oCtx.clearRect(0, 0, w, h);
+    if (staticOverlayRef.current) {
+      oCtx.drawImage(staticOverlayRef.current, 0, 0, w, h);
+    }
+
+    if (showCandidates) {
+      const fc = frameCandidates.find((c) => c.frameIndex === idx);
+      if (fc) {
         oCtx.save();
-        oCtx.strokeStyle = '#ffffff';
-        oCtx.lineWidth = 2.4;
-        oCtx.beginPath();
-        oCtx.arc(currentPoint.x2d * w, currentPoint.y2d * h, 12, 0, Math.PI * 2);
-        oCtx.stroke();
-        oCtx.fillStyle = '#10b981';
-        oCtx.beginPath();
-        oCtx.arc(currentPoint.x2d * w, currentPoint.y2d * h, 3, 0, Math.PI * 2);
-        oCtx.fill();
+        fc.candidates.forEach((cand, cIdx) => {
+          oCtx.strokeStyle = cIdx === 0 ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)';
+          oCtx.lineWidth = cIdx === 0 ? 2 : 1.2;
+          oCtx.beginPath();
+          oCtx.arc(cand.x * w, cand.y * h, 8, 0, Math.PI * 2);
+          oCtx.stroke();
+          oCtx.fillStyle = '#bae6fd';
+          oCtx.font = 'bold 9px monospace';
+          oCtx.fillText(`${Math.round(cand.score * 100)}`, cand.x * w + 10, cand.y * h + 3);
+        });
         oCtx.restore();
       }
     }
-  }, [frameIdx, frames, source, trackPoints, frameCandidates, showCandidates, telemetry, lbwVerdict, batsmanCorridor, mode, currentPoint, showPitchOverlay, corners, pitchConfig.lengthMeters, pitchConfig.unit]);
+
+    const pt = trackPoints.find((p) => p.frameIndex === idx);
+    if (pt) {
+      oCtx.save();
+      oCtx.strokeStyle = '#ffffff';
+      oCtx.lineWidth = 2.4;
+      oCtx.beginPath();
+      oCtx.arc(pt.x2d * w, pt.y2d * h, 12, 0, Math.PI * 2);
+      oCtx.stroke();
+      oCtx.fillStyle = '#10b981';
+      oCtx.beginPath();
+      oCtx.arc(pt.x2d * w, pt.y2d * h, 3, 0, Math.PI * 2);
+      oCtx.fill();
+      oCtx.restore();
+    }
+  };
+
+  // Silky-smooth 60fps requestAnimationFrame playback bypassing React re-renders per frame!
+  useEffect(() => {
+    if (!isPlaying || totalFrames <= 1) return;
+    let rafId = 0;
+    let lastTime = performance.now();
+    let floatFrame = frameIdxRef.current;
+    const baseFps = Math.min(60, Math.max(15, source.fps || 30));
+
+    const tick = (now: number) => {
+      const dtSec = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
+      lastTime = now;
+      floatFrame += dtSec * baseFps * playbackSpeed;
+      if (floatFrame >= totalFrames) {
+        floatFrame = floatFrame % totalFrames;
+      }
+      const nextIdx = Math.floor(floatFrame);
+      if (nextIdx !== frameIdxRef.current) {
+        frameIdxRef.current = nextIdx;
+        paintFrameToCanvas(nextIdx);
+        // Update scrubber DOM & counter text directly without triggering full React tree re-render!
+        if (sliderInputRef.current) sliderInputRef.current.value = String(nextIdx);
+        if (frameLabelRef.current) frameLabelRef.current.textContent = String(nextIdx + 1);
+      }
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => {
+      cancelAnimationFrame(rafId);
+      // Sync final paused frame back to React state cleanly
+      setFrameIdx(frameIdxRef.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlaying, playbackSpeed, totalFrames, source.fps, showCandidates]);
+
+  // Repaint on manual scrub or overlay data update when paused
+  useEffect(() => {
+    paintFrameToCanvas(frameIdx);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [frameIdx, frames, source, trackPoints, frameCandidates, showCandidates, showPitchOverlay, telemetry, lbwVerdict, batsmanCorridor, mode, corners]);
 
   const handleOverlayClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     const ov = overlayRef.current;
@@ -454,7 +473,7 @@ export function Step3Track({
               3. Track &amp; Inspect — Frame-by-Frame Telemetry
             </h2>
             <p className="text-[11px] text-slate-400">
-              Frame {frameIdx + 1} / {totalFrames} • {source.fps} FPS • Pitch{' '}
+              Frame <span ref={frameLabelRef}>{frameIdx + 1}</span> / {totalFrames} • {source.fps} FPS • Pitch{' '}
               <button
                 type="button"
                 onClick={onEditPitchSize}
@@ -561,6 +580,7 @@ export function Step3Track({
         {/* Precision Scrubber & Controls */}
         <div className="space-y-2.5">
           <input
+            ref={sliderInputRef}
             type="range"
             min={0}
             max={Math.max(0, totalFrames - 1)}
